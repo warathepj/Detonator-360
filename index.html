@@ -1,0 +1,697 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cylinder Minesweeper</title>
+
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: #07111f;
+      color: #eaf4ff;
+      font-family: system-ui, sans-serif;
+    }
+
+    #gameCanvas {
+      width: 100vw;
+      height: 100vh;
+      display: block;
+      touch-action: none;
+      cursor: grab;
+    }
+
+    #ui {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      z-index: 10;
+      width: min(300px, calc(100vw - 32px));
+      padding: 14px;
+      border: 1px solid #315273;
+      border-radius: 12px;
+      background: rgba(7, 17, 31, 0.88);
+      backdrop-filter: blur(8px);
+    }
+
+    #ui h1 {
+      margin: 0 0 8px;
+      font-size: 18px;
+    }
+
+    #status {
+      margin-bottom: 10px;
+      color: #b9d8f4;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
+    .controls {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    button {
+      border: 0;
+      border-radius: 8px;
+      padding: 9px 12px;
+      background: #1f5f91;
+      color: white;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: #2a77af;
+    }
+
+    .hint {
+      margin-top: 10px;
+      color: #88a9c5;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="ui">
+    <h1>3D Cylinder Minesweeper</h1>
+    <div id="status">กำลังสร้างเกม...</div>
+
+    <div class="controls">
+      <button id="leftButton">← หมุนซ้าย</button>
+      <button id="rightButton">หมุนขวา →</button>
+      <button id="restartButton">เริ่มใหม่</button>
+    </div>
+
+    <div class="hint">
+      คลิกซ้าย: เปิดช่อง<br />
+      คลิกขวา: ปัก/เอาธงออก<br />
+      ลากเมาส์หรือนิ้ว: หมุนทรงกระบอก
+    </div>
+  </div>
+
+  <canvas id="gameCanvas"></canvas>
+
+  <script src="babylon.js"></script>
+  <script>
+    if (typeof BABYLON === "undefined") {
+      document.write('<script src="https://cdn.babylonjs.com/babylon.js"><\/script>');
+    }
+  </script>
+
+  <script>
+    const canvas = document.getElementById("gameCanvas");
+    const statusElement = document.getElementById("status");
+    const leftButton = document.getElementById("leftButton");
+    const rightButton = document.getElementById("rightButton");
+    const restartButton = document.getElementById("restartButton");
+
+    const ROWS = 10;
+    const COLS = 10;
+    const TOTAL_MINES = 15;
+
+    const engine = new BABYLON.Engine(canvas, true, {
+      preserveDrawingBuffer: true,
+      stencil: true
+    });
+
+    const scene = new BABYLON.Scene(engine);
+    scene.clearColor = new BABYLON.Color4(0.025, 0.07, 0.12, 1);
+
+    const camera = new BABYLON.FreeCamera(
+      "camera",
+      new BABYLON.Vector3(0, 2.5, -15),
+      scene
+    );
+
+    camera.setTarget(new BABYLON.Vector3(0, 0, 0));
+
+    const light = new BABYLON.HemisphericLight(
+      "hemiLight",
+      new BABYLON.Vector3(0, 1, -0.5),
+      scene
+    );
+
+    light.intensity = 1.1;
+
+    const directionalLight = new BABYLON.DirectionalLight(
+      "directionalLight",
+      new BABYLON.Vector3(-0.5, -1, 0.8),
+      scene
+    );
+
+    directionalLight.position = new BABYLON.Vector3(5, 10, -10);
+    directionalLight.intensity = 0.7;
+
+    const board = new BABYLON.TransformNode("board", scene);
+
+    const core = BABYLON.MeshBuilder.CreateCylinder(
+      "core",
+      {
+        height: 12,
+        diameter: 4.75,
+        tessellation: 64
+      },
+      scene
+    );
+
+    core.parent = board;
+
+    const coreMaterial = new BABYLON.StandardMaterial("coreMaterial", scene);
+    coreMaterial.diffuseColor = new BABYLON.Color3(0.08, 0.18, 0.28);
+    coreMaterial.specularColor = new BABYLON.Color3(0.25, 0.4, 0.55);
+    core.material = coreMaterial;
+
+    const topRing = BABYLON.MeshBuilder.CreateTorus(
+      "topRing",
+      {
+        diameter: 4.85,
+        thickness: 0.15,
+        tessellation: 48
+      },
+      scene
+    );
+
+    topRing.parent = board;
+    topRing.position.y = 6;
+
+    const bottomRing = topRing.clone("bottomRing");
+    bottomRing.position.y = -6;
+
+    const coveredMaterial = new BABYLON.StandardMaterial("coveredMaterial", scene);
+    coveredMaterial.diffuseColor = new BABYLON.Color3(0.13, 0.5, 0.76);
+    coveredMaterial.specularColor = new BABYLON.Color3(0.6, 0.8, 1);
+
+    const flaggedMaterial = new BABYLON.StandardMaterial("flaggedMaterial", scene);
+    flaggedMaterial.diffuseColor = new BABYLON.Color3(0.95, 0.65, 0.05);
+    flaggedMaterial.emissiveColor = new BABYLON.Color3(0.2, 0.12, 0);
+
+    const openedMaterial = new BABYLON.StandardMaterial("openedMaterial", scene);
+    openedMaterial.diffuseColor = new BABYLON.Color3(0.18, 0.24, 0.3);
+    openedMaterial.specularColor = new BABYLON.Color3(0, 0, 0);
+
+    const mineMaterial = new BABYLON.StandardMaterial("mineMaterial", scene);
+    mineMaterial.diffuseColor = new BABYLON.Color3(0.75, 0.06, 0.05);
+    mineMaterial.emissiveColor = new BABYLON.Color3(0.25, 0, 0);
+
+    const numberMaterials = {};
+
+    function createNumberMaterial(number) {
+      const colors = {
+        1: "#55b7ff",
+        2: "#62e67a",
+        3: "#ff7777",
+        4: "#ba8cff",
+        5: "#ffb75c",
+        6: "#66fff4",
+        7: "#ffffff",
+        8: "#d1d1d1"
+      };
+
+      const texture = new BABYLON.DynamicTexture(
+        `numberTexture${number}`,
+        { width: 128, height: 128 },
+        scene,
+        false
+      );
+
+      const context = texture.getContext();
+      context.clearRect(0, 0, 128, 128);
+      context.font = "bold 92px Arial";
+      context.fillStyle = colors[number];
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillText(String(number), 64, 67);
+      texture.update();
+
+      const material = new BABYLON.StandardMaterial(
+        `numberMaterial${number}`,
+        scene
+      );
+
+      material.diffuseTexture = texture;
+      material.emissiveTexture = texture;
+      material.opacityTexture = texture;
+      material.disableLighting = true;
+      material.backFaceCulling = false;
+
+      return material;
+    }
+
+    for (let i = 1; i <= 8; i++) {
+      numberMaterials[i] = createNumberMaterial(i);
+    }
+
+    const mineTexture = new BABYLON.DynamicTexture(
+      "mineTexture",
+      { width: 128, height: 128 },
+      scene,
+      false
+    );
+
+    const mineContext = mineTexture.getContext();
+    mineContext.clearRect(0, 0, 128, 128);
+    mineContext.font = "bold 80px Arial";
+    mineContext.fillStyle = "#ffffff";
+    mineContext.textAlign = "center";
+    mineContext.textBaseline = "middle";
+    mineContext.fillText("✹", 64, 67);
+    mineTexture.update();
+
+    const mineLabelMaterial = new BABYLON.StandardMaterial(
+      "mineLabelMaterial",
+      scene
+    );
+
+    mineLabelMaterial.diffuseTexture = mineTexture;
+    mineLabelMaterial.emissiveTexture = mineTexture;
+    mineLabelMaterial.opacityTexture = mineTexture;
+    mineLabelMaterial.disableLighting = true;
+    mineLabelMaterial.backFaceCulling = false;
+
+    let cells = [];
+    let minesPlaced = false;
+    let gameOver = false;
+    let openedCount = 0;
+    let flagCount = 0;
+
+    const radius = 2.62;
+    const rowSpacing = 1.1;
+    const buttonWidth = 1.27;
+    const buttonHeight = 0.94;
+    const buttonDepth = 0.3;
+
+    function setStatus(message) {
+      statusElement.innerHTML = message;
+    }
+
+    function createCell(row, col) {
+      const angle = (col / COLS) * Math.PI * 2 + Math.PI;
+
+      const y = ((ROWS - 1) / 2 - row) * rowSpacing;
+      const x = Math.sin(angle) * (radius + buttonDepth / 2);
+      const z = Math.cos(angle) * (radius + buttonDepth / 2);
+
+      const button = BABYLON.MeshBuilder.CreateBox(
+        `cell_${row}_${col}`,
+        {
+          width: buttonWidth,
+          height: buttonHeight,
+          depth: buttonDepth
+        },
+        scene
+      );
+
+      button.parent = board;
+      button.position.set(x, y, z);
+      button.rotation.y = angle;
+      button.material = coveredMaterial;
+
+      const label = BABYLON.MeshBuilder.CreatePlane(
+        `label_${row}_${col}`,
+        {
+          size: 0.54
+        },
+        scene
+      );
+
+      label.parent = board;
+      label.position.set(
+        Math.sin(angle) * (radius + buttonDepth + 0.02),
+        y,
+        Math.cos(angle) * (radius + buttonDepth + 0.02)
+      );
+
+      label.rotation.y = angle + Math.PI;
+      label.isPickable = false;
+      label.setEnabled(false);
+
+      const cell = {
+        row,
+        col,
+        mine: false,
+        opened: false,
+        flagged: false,
+        around: 0,
+        button,
+        label
+      };
+
+      button.metadata = {
+        type: "cell",
+        cell
+      };
+
+      return cell;
+    }
+
+    function buildBoard() {
+      for (const row of cells) {
+        for (const cell of row) {
+          cell.button.dispose();
+          cell.label.dispose();
+        }
+      }
+
+      cells = [];
+      minesPlaced = false;
+      gameOver = false;
+      openedCount = 0;
+      flagCount = 0;
+
+      for (let row = 0; row < ROWS; row++) {
+        const rowCells = [];
+
+        for (let col = 0; col < COLS; col++) {
+          rowCells.push(createCell(row, col));
+        }
+
+        cells.push(rowCells);
+      }
+
+      board.rotation.y = 0;
+
+      setStatus(
+        `ระเบิด: ${TOTAL_MINES} ลูก | เปิดแล้ว: 0 / ${ROWS * COLS - TOTAL_MINES}`
+      );
+    }
+
+    function getCell(row, col) {
+      if (row < 0 || row >= ROWS) {
+        return null;
+      }
+
+      const wrappedCol = ((col % COLS) + COLS) % COLS;
+      return cells[row][wrappedCol];
+    }
+
+    function getNeighbors(cell) {
+      const result = [];
+
+      for (let rowOffset = -1; rowOffset <= 1; rowOffset++) {
+        for (let colOffset = -1; colOffset <= 1; colOffset++) {
+          if (rowOffset === 0 && colOffset === 0) {
+            continue;
+          }
+
+          const neighbor = getCell(
+            cell.row + rowOffset,
+            cell.col + colOffset
+          );
+
+          if (neighbor) {
+            result.push(neighbor);
+          }
+        }
+      }
+
+      return result;
+    }
+
+    function placeMines(firstCell) {
+      const forbidden = new Set();
+
+      forbidden.add(`${firstCell.row},${firstCell.col}`);
+
+      for (const neighbor of getNeighbors(firstCell)) {
+        forbidden.add(`${neighbor.row},${neighbor.col}`);
+      }
+
+      let placed = 0;
+
+      while (placed < TOTAL_MINES) {
+        const row = Math.floor(Math.random() * ROWS);
+        const col = Math.floor(Math.random() * COLS);
+
+        if (forbidden.has(`${row},${col}`)) {
+          continue;
+        }
+
+        const cell = cells[row][col];
+
+        if (cell.mine) {
+          continue;
+        }
+
+        cell.mine = true;
+        placed++;
+      }
+
+      for (let row = 0; row < ROWS; row++) {
+        for (let col = 0; col < COLS; col++) {
+          const cell = cells[row][col];
+
+          cell.around = getNeighbors(cell).filter(
+            neighbor => neighbor.mine
+          ).length;
+        }
+      }
+
+      minesPlaced = true;
+    }
+
+    function showLabel(cell, material) {
+      cell.label.material = material;
+      cell.label.setEnabled(true);
+    }
+
+    function openCell(cell) {
+      if (gameOver || cell.opened || cell.flagged) {
+        return;
+      }
+
+      if (!minesPlaced) {
+        placeMines(cell);
+      }
+
+      if (cell.mine) {
+        loseGame(cell);
+        return;
+      }
+
+      const queue = [cell];
+
+      while (queue.length > 0) {
+        const current = queue.shift();
+
+        if (current.opened || current.flagged || current.mine) {
+          continue;
+        }
+
+        current.opened = true;
+        current.button.material = openedMaterial;
+        openedCount++;
+
+        if (current.around > 0) {
+          showLabel(current, numberMaterials[current.around]);
+        } else {
+          for (const neighbor of getNeighbors(current)) {
+            if (!neighbor.opened && !neighbor.flagged && !neighbor.mine) {
+              queue.push(neighbor);
+            }
+          }
+        }
+      }
+
+      checkWin();
+      updateStatus();
+    }
+
+    function toggleFlag(cell) {
+      if (gameOver || cell.opened) {
+        return;
+      }
+
+      cell.flagged = !cell.flagged;
+
+      if (cell.flagged) {
+        cell.button.material = flaggedMaterial;
+        flagCount++;
+      } else {
+        cell.button.material = coveredMaterial;
+        flagCount--;
+      }
+
+      updateStatus();
+    }
+
+    function loseGame(clickedCell) {
+      gameOver = true;
+
+      for (let row = 0; row < ROWS; row++) {
+        for (let col = 0; col < COLS; col++) {
+          const cell = cells[row][col];
+
+          if (cell.mine) {
+            cell.button.material = mineMaterial;
+            showLabel(cell, mineLabelMaterial);
+          }
+        }
+      }
+
+      clickedCell.button.scaling.set(1.14, 1.14, 1.14);
+
+      setStatus(
+        `ระเบิดทำงาน! เปิดแล้ว ${openedCount} ช่อง — กด “เริ่มใหม่” เพื่อเล่นอีกครั้ง`
+      );
+    }
+
+    function checkWin() {
+      const safeCells = ROWS * COLS - TOTAL_MINES;
+
+      if (openedCount !== safeCells) {
+        return;
+      }
+
+      gameOver = true;
+
+      for (let row = 0; row < ROWS; row++) {
+        for (let col = 0; col < COLS; col++) {
+          const cell = cells[row][col];
+
+          if (cell.mine) {
+            cell.button.material = flaggedMaterial;
+          }
+        }
+      }
+
+      setStatus("ชนะแล้ว! คุณเปิดทุกช่องที่ไม่มีระเบิดได้สำเร็จ");
+    }
+
+    function updateStatus() {
+      if (gameOver) {
+        return;
+      }
+
+      const safeCells = ROWS * COLS - TOTAL_MINES;
+
+      setStatus(
+        `ระเบิด: ${TOTAL_MINES} ลูก | ธง: ${flagCount} | เปิดแล้ว: ${openedCount} / ${safeCells}`
+      );
+    }
+
+    let pointerState = null;
+
+    canvas.addEventListener("contextmenu", event => {
+      event.preventDefault();
+    });
+
+    canvas.addEventListener("pointerdown", event => {
+      canvas.setPointerCapture(event.pointerId);
+
+      const rect = canvas.getBoundingClientRect();
+      const pick = scene.pick(event.clientX - rect.left, event.clientY - rect.top);
+
+      pointerState = {
+        pointerId: event.pointerId,
+        button: event.button,
+        startX: event.clientX,
+        lastX: event.clientX,
+        startY: event.clientY,
+        moved: false,
+        pickedMesh: pick.hit ? pick.pickedMesh : null
+      };
+
+      if (event.button === 2) {
+        event.preventDefault();
+      }
+    });
+
+    canvas.addEventListener("pointermove", event => {
+      if (!pointerState || pointerState.pointerId !== event.pointerId) {
+        return;
+      }
+
+      const deltaX = event.clientX - pointerState.lastX;
+      const distanceX = Math.abs(event.clientX - pointerState.startX);
+      const distanceY = Math.abs(event.clientY - pointerState.startY);
+
+      if (distanceX > 5 || distanceY > 5) {
+        pointerState.moved = true;
+      }
+
+      if (pointerState.moved) {
+        board.rotation.y += deltaX * 0.012;
+        canvas.style.cursor = "grabbing";
+      }
+
+      pointerState.lastX = event.clientX;
+    });
+
+    canvas.addEventListener("pointerup", event => {
+      if (!pointerState || pointerState.pointerId !== event.pointerId) {
+        return;
+      }
+
+      canvas.style.cursor = "grab";
+
+      const state = pointerState;
+      pointerState = null;
+
+      if (state.moved) {
+        return;
+      }
+
+      const mesh = state.pickedMesh;
+
+      if (!mesh || !mesh.metadata || mesh.metadata.type !== "cell") {
+        return;
+      }
+
+      const cell = mesh.metadata.cell;
+
+      if (state.button === 0) {
+        openCell(cell);
+      }
+
+      if (state.button === 2) {
+        toggleFlag(cell);
+      }
+    });
+
+    leftButton.addEventListener("click", () => {
+      board.rotation.y -= Math.PI / 7;
+    });
+
+    rightButton.addEventListener("click", () => {
+      board.rotation.y += Math.PI / 7;
+    });
+
+    restartButton.addEventListener("click", () => {
+      buildBoard();
+    });
+
+    window.addEventListener("keydown", event => {
+      if (event.key === "ArrowLeft") {
+        board.rotation.y -= Math.PI / 14;
+      }
+
+      if (event.key === "ArrowRight") {
+        board.rotation.y += Math.PI / 14;
+      }
+
+      if (event.key.toLowerCase() === "r") {
+        buildBoard();
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      engine.resize();
+    });
+
+    buildBoard();
+
+    engine.runRenderLoop(() => {
+      scene.render();
+    });
+  </script>
+</body>
+</html>
