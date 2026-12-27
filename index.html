@@ -13,7 +13,7 @@
     body {
       margin: 0;
       overflow: hidden;
-      background: #07111f;
+      background: #010308;
       color: #eaf4ff;
       font-family: system-ui, sans-serif;
     }
@@ -35,7 +35,7 @@
       padding: 14px;
       border: 1px solid #315273;
       border-radius: 12px;
-      background: rgba(7, 17, 31, 0.88);
+      background: rgba(3, 7, 14, 0.88);
       backdrop-filter: blur(8px);
     }
 
@@ -89,16 +89,25 @@
       <button id="leftButton">← หมุนซ้าย</button>
       <button id="rightButton">หมุนขวา →</button>
       <button id="restartButton">เริ่มใหม่</button>
+      <button id="soundButton">เสียง: เปิด</button>
     </div>
 
     <div class="hint">
       คลิกซ้าย: เปิดช่อง<br />
       คลิกขวา: ปัก/เอาธงออก<br />
-      ลากเมาส์หรือนิ้ว: หมุนทรงกระบอก
+      ลากเมาส์หรือนิ้ว: หมุนทรงกระบอก<br />
+      เพลงบรรเลงจะเริ่มหลังคลิกครั้งแรก (ตามนโยบายเบราว์เซอร์)
     </div>
   </div>
 
   <canvas id="gameCanvas"></canvas>
+
+  <audio
+    id="soundtrack"
+    src="assets/audio/Tick%20Tick%20Defuse.mp3"
+    loop
+    preload="auto"
+  ></audio>
 
   <script src="babylon.js"></script>
   <script>
@@ -113,6 +122,53 @@
     const leftButton = document.getElementById("leftButton");
     const rightButton = document.getElementById("rightButton");
     const restartButton = document.getElementById("restartButton");
+    const soundButton = document.getElementById("soundButton");
+    const soundtrack = document.getElementById("soundtrack");
+
+    const SOUNDTRACK_VOLUME = 0.45;
+    let soundEnabled = true;
+
+    soundtrack.volume = SOUNDTRACK_VOLUME;
+
+    function playSoundtrack() {
+      if (!soundEnabled) {
+        return;
+      }
+
+      const playback = soundtrack.play();
+
+      if (playback && typeof playback.catch === "function") {
+        // Browsers may block audio until the first user gesture.
+        playback.catch(() => {});
+      }
+    }
+
+    function unlockSoundtrack() {
+      if (!soundEnabled) {
+        return;
+      }
+
+      soundtrack.play().then(() => {
+        window.removeEventListener("pointerdown", unlockSoundtrack);
+        window.removeEventListener("keydown", unlockSoundtrack);
+      }).catch(() => {});
+    }
+
+    playSoundtrack();
+    window.addEventListener("pointerdown", unlockSoundtrack);
+    window.addEventListener("keydown", unlockSoundtrack);
+
+    soundButton.addEventListener("click", () => {
+      soundEnabled = !soundEnabled;
+
+      if (soundEnabled) {
+        playSoundtrack();
+      } else {
+        soundtrack.pause();
+      }
+
+      soundButton.textContent = soundEnabled ? "เสียง: เปิด" : "เสียง: ปิด";
+    });
 
     const ROWS = 10;
     const COLS = 10;
@@ -124,7 +180,7 @@
     });
 
     const scene = new BABYLON.Scene(engine);
-    scene.clearColor = new BABYLON.Color4(0.025, 0.07, 0.12, 1);
+    scene.clearColor = new BABYLON.Color4(0.004, 0.008, 0.018, 1);
 
     const camera = new BABYLON.FreeCamera(
       "camera",
@@ -140,7 +196,9 @@
       scene
     );
 
-    light.intensity = 1.1;
+    light.intensity = 0.28;
+    light.diffuse = new BABYLON.Color3(0.42, 0.52, 0.72);
+    light.groundColor = new BABYLON.Color3(0.02, 0.03, 0.06);
 
     const directionalLight = new BABYLON.DirectionalLight(
       "directionalLight",
@@ -149,7 +207,39 @@
     );
 
     directionalLight.position = new BABYLON.Vector3(5, 10, -10);
-    directionalLight.intensity = 0.7;
+    directionalLight.intensity = 0.22;
+    directionalLight.diffuse = new BABYLON.Color3(0.55, 0.66, 0.88);
+
+    function createStudioEnvironment(scene) {
+      const envCanvas = document.createElement("canvas");
+      envCanvas.width = 512;
+      envCanvas.height = 256;
+      const ctx = envCanvas.getContext("2d");
+
+      // dim night sky gradient (no bright studio softboxes)
+      const gradient = ctx.createLinearGradient(0, 0, 0, 256);
+      gradient.addColorStop(0, "#101a2b");
+      gradient.addColorStop(0.5, "#070c15");
+      gradient.addColorStop(1, "#020409");
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, 512, 256);
+
+      // subtle cool moonlight glints for clear coat & anisotropy reflections
+      ctx.fillStyle = "rgba(150, 185, 230, 0.22)";
+      ctx.fillRect(60, 40, 110, 55);
+      ctx.fillRect(330, 55, 90, 40);
+      ctx.fillStyle = "rgba(110, 155, 220, 0.14)";
+      ctx.fillRect(210, 30, 70, 90);
+
+      return new BABYLON.EquiRectangularCubeTexture(
+        envCanvas.toDataURL("image/png"),
+        scene,
+        128
+      );
+    }
+
+    scene.environmentTexture = createStudioEnvironment(scene);
+    scene.environmentIntensity = 0.25;
 
     const board = new BABYLON.TransformNode("board", scene);
 
@@ -165,9 +255,66 @@
 
     core.parent = board;
 
-    const coreMaterial = new BABYLON.StandardMaterial("coreMaterial", scene);
-    coreMaterial.diffuseColor = new BABYLON.Color3(0.08, 0.18, 0.28);
-    coreMaterial.specularColor = new BABYLON.Color3(0.25, 0.4, 0.55);
+    function createCarbonWeaveTexture(scene, tileSize = 8, repeat = 24) {
+      const size = tileSize * 4; // seamless 2x2 twill
+      const tex = new BABYLON.DynamicTexture(
+        "carbonWeave",
+        { width: size, height: size },
+        scene,
+        false
+      );
+      const ctx = tex.getContext();
+
+      ctx.fillStyle = "#1c1f24";
+      ctx.fillRect(0, 0, size, size);
+
+      const cell = size / 4;
+      for (let y = 0; y < 4; y++) {
+        for (let x = 0; x < 4; x++) {
+          const isWarp = ((x + y) % 4) < 2;
+          ctx.fillStyle = isWarp ? "#3a3f47" : "#15181c";
+          ctx.fillRect(x * cell, y * cell, cell, cell);
+
+          ctx.strokeStyle = "rgba(0,0,0,0.45)";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x * cell + 0.5, y * cell + 0.5, cell - 1, cell - 1);
+        }
+      }
+
+      tex.wrapU = BABYLON.Texture.WRAP_ADDRESSMODE;
+      tex.wrapV = BABYLON.Texture.WRAP_ADDRESSMODE;
+      tex.uScale = repeat;
+      tex.vScale = repeat;
+      tex.update();
+      return tex;
+    }
+
+    function createCarbonFiberMaterial(scene, repeat = 24) {
+      const mat = new BABYLON.PBRMaterial("coreMaterial", scene);
+
+      const weaveTex = createCarbonWeaveTexture(scene, 16, repeat);
+      mat.albedoTexture = weaveTex;
+      mat.bumpTexture = weaveTex;
+      mat.bumpTexture.level = 0.35;
+
+      mat.metallic = 0.15;
+      mat.roughness = 0.42;
+
+      mat.clearCoat.isEnabled = true;
+      mat.clearCoat.intensity = 0.85;
+      mat.clearCoat.roughness = 0.08;
+      mat.clearCoat.indexOfRefraction = 1.5;
+
+      mat.anisotropy.isEnabled = true;
+      mat.anisotropy.intensity = 0.55;
+      mat.anisotropy.direction.set(1, 0.4);
+
+      weaveTex.anisotropicFilteringLevel = 8;
+
+      return mat;
+    }
+
+    const coreMaterial = createCarbonFiberMaterial(scene, 10);
     core.material = coreMaterial;
 
     const topRing = BABYLON.MeshBuilder.CreateTorus(
@@ -186,9 +333,25 @@
     const bottomRing = topRing.clone("bottomRing");
     bottomRing.position.y = -6;
 
-    const coveredMaterial = new BABYLON.StandardMaterial("coveredMaterial", scene);
-    coveredMaterial.diffuseColor = new BABYLON.Color3(0.13, 0.5, 0.76);
-    coveredMaterial.specularColor = new BABYLON.Color3(0.6, 0.8, 1);
+    // PPS Blue Plastic (Injection-Molded Engineering Plastic) — docs/3.md
+    const coveredMaterial = new BABYLON.PBRMaterial("PPS_Blue", scene);
+    coveredMaterial.albedoColor = BABYLON.Color3.FromHexString("#4D9FC4");
+    coveredMaterial.metallic = 0.0;
+    coveredMaterial.roughness = 0.48;
+    coveredMaterial.indexOfRefraction = 1.5;
+    coveredMaterial.alpha = 1.0;
+
+    const ppsBumpTexture = new BABYLON.NoiseProceduralTexture(
+      "ppsSurfaceNoise",
+      512,
+      scene
+    );
+    ppsBumpTexture.animationSpeedFactor = 0;
+    ppsBumpTexture.persistence = 0.7;
+    ppsBumpTexture.brightness = 0.5;
+    ppsBumpTexture.octaves = 4;
+    coveredMaterial.bumpTexture = ppsBumpTexture;
+    coveredMaterial.bumpTexture.level = 0.025;
 
     const flaggedMaterial = new BABYLON.StandardMaterial("flaggedMaterial", scene);
     flaggedMaterial.diffuseColor = new BABYLON.Color3(0.95, 0.65, 0.05);
@@ -288,6 +451,149 @@
     const buttonWidth = 1.27;
     const buttonHeight = 0.94;
     const buttonDepth = 0.3;
+
+    // --- 12 LED bulbs mounted on the core, visible through the gaps between buttons ---
+    const LED_RED_COUNT = 3;
+    const LED_GREEN_COUNT = 3;
+    const LED_BLUE_COUNT = 6;
+    const LED_TOTAL = LED_RED_COUNT + LED_GREEN_COUNT + LED_BLUE_COUNT;
+    const CORE_RADIUS = 4.75 / 2;
+
+    const ledBezelMaterial = new BABYLON.PBRMaterial("ledBezelMaterial", scene);
+    ledBezelMaterial.albedoColor = BABYLON.Color3.FromHexString("#2b3138");
+    ledBezelMaterial.metallic = 0.85;
+    ledBezelMaterial.roughness = 0.35;
+
+    const LED_COLORS = {
+      red: new BABYLON.Color3(1, 0.07, 0.05),
+      green: new BABYLON.Color3(0.1, 1, 0.25),
+      blue: new BABYLON.Color3(0.08, 0.45, 1)
+    };
+
+    function createLedLensMaterial(name, color) {
+      const mat = new BABYLON.StandardMaterial(name, scene);
+      mat.diffuseColor = color.scale(0.4);
+      mat.emissiveColor = color.scale(1.8);
+      mat.specularColor = new BABYLON.Color3(0.9, 0.9, 0.9);
+      return mat;
+    }
+
+    const ledLensMaterials = {
+      red: createLedLensMaterial("ledRedMaterial", LED_COLORS.red),
+      green: createLedLensMaterial("ledGreenMaterial", LED_COLORS.green),
+      blue: createLedLensMaterial("ledBlueMaterial", LED_COLORS.blue)
+    };
+
+    const ledGlowLayer = new BABYLON.GlowLayer("ledGlow", scene, {
+      blurKernelSize: 32
+    });
+    ledGlowLayer.intensity = 0.9;
+
+    function shuffle(array) {
+      for (let i = array.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const temp = array[i];
+        array[i] = array[j];
+        array[j] = temp;
+      }
+      return array;
+    }
+
+    function buildCoreLEDs() {
+      // Candidate spots = midpoints of the vertical seams between adjacent columns,
+      // aligned with a row so each LED sits centered in the visible gap.
+      const candidates = [];
+
+      for (let col = 0; col < COLS; col++) {
+        for (let row = 0; row < ROWS; row++) {
+          candidates.push({ col, row });
+        }
+      }
+
+      shuffle(candidates);
+
+      const chosen = [];
+
+      for (const candidate of candidates) {
+        const tooClose = chosen.some(spot => {
+          const colDiff = Math.abs(spot.col - candidate.col);
+          const wrappedColDiff = Math.min(colDiff, COLS - colDiff);
+          return wrappedColDiff <= 1 && Math.abs(spot.row - candidate.row) <= 1;
+        });
+
+        if (tooClose) {
+          continue;
+        }
+
+        chosen.push(candidate);
+
+        if (chosen.length === LED_TOTAL) {
+          break;
+        }
+      }
+
+      const colors = shuffle([
+        ...Array(LED_RED_COUNT).fill("red"),
+        ...Array(LED_GREEN_COUNT).fill("green"),
+        ...Array(LED_BLUE_COUNT).fill("blue")
+      ]);
+
+      chosen.forEach((spot, index) => {
+        const colorName = colors[index];
+        const glowColor = LED_COLORS[colorName];
+
+        const angle = ((spot.col + 0.5) / COLS) * Math.PI * 2 + Math.PI;
+        const y = ((ROWS - 1) / 2 - spot.row) * rowSpacing;
+
+        const ledRoot = new BABYLON.TransformNode(
+          `led_${index}_${colors[index]}`,
+          scene
+        );
+        ledRoot.parent = core;
+        ledRoot.position.set(
+          Math.sin(angle) * CORE_RADIUS,
+          y,
+          Math.cos(angle) * CORE_RADIUS
+        );
+        ledRoot.rotation.y = angle;
+
+        const bezel = BABYLON.MeshBuilder.CreateCylinder(
+          `ledBezel_${index}`,
+          { height: 0.06, diameter: 0.26, tessellation: 16 },
+          scene
+        );
+        bezel.parent = ledRoot;
+        bezel.rotation.x = Math.PI / 2;
+        bezel.position.z = 0.03;
+        bezel.material = ledBezelMaterial;
+        bezel.isPickable = false;
+
+        const lens = BABYLON.MeshBuilder.CreateSphere(
+          `ledLens_${index}`,
+          { diameter: 0.2, segments: 12 },
+          scene
+        );
+        lens.parent = ledRoot;
+        lens.scaling.z = 0.7;
+        lens.position.z = 0.085;
+        lens.material = ledLensMaterials[colorName];
+        lens.isPickable = false;
+        ledGlowLayer.addIncludedOnlyMesh(lens);
+
+        const ledLight = new BABYLON.PointLight(
+          `ledLight_${index}`,
+          new BABYLON.Vector3(0, 0, 0.22),
+          scene
+        );
+        ledLight.parent = ledRoot;
+        ledLight.diffuse = glowColor;
+        ledLight.specular = glowColor;
+        ledLight.intensity = 1.6;
+        ledLight.range = 2.6;
+      });
+    }
+
+    buildCoreLEDs();
 
     function setStatus(message) {
       statusElement.innerHTML = message;
