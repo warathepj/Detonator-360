@@ -93,6 +93,97 @@
         rgba(0, 0, 0, 0) 100%
       );
     }
+
+    #lightsOnFlash {
+      position: fixed;
+      inset: 0;
+      z-index: 25;
+      pointer-events: none;
+      opacity: 0;
+      background: radial-gradient(
+        circle at 50% 42%,
+        rgba(255, 255, 255, 1) 0%,
+        rgba(255, 252, 240, 0.95) 45%,
+        rgba(255, 244, 214, 0.6) 100%
+      );
+    }
+
+    #winOverlay {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      opacity: 0;
+      transform: scale(0.94);
+      transition: opacity 0.75s ease 0.3s,
+        transform 0.75s cubic-bezier(0.16, 1, 0.3, 1) 0.3s;
+    }
+
+    body:not(.room-lit) #winOverlay {
+      transition-delay: 0s;
+    }
+
+    #winOverlay.visible {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .win-card {
+      padding: 28px 52px;
+      border: 1px solid rgba(52, 168, 102, 0.35);
+      border-radius: 22px;
+      background: rgba(255, 255, 255, 0.78);
+      box-shadow: 0 24px 70px rgba(40, 60, 45, 0.16),
+        0 0 0 6px rgba(255, 255, 255, 0.35);
+      backdrop-filter: blur(10px);
+      text-align: center;
+    }
+
+    .win-badge {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: clamp(46px, 6vw, 68px);
+      height: clamp(46px, 6vw, 68px);
+      margin: 0 auto 14px;
+      border-radius: 50%;
+      background: linear-gradient(145deg, #34c77a, #1a9b58);
+      box-shadow: 0 10px 24px rgba(26, 155, 88, 0.35);
+      color: #fff;
+      font-size: clamp(26px, 3.5vw, 40px);
+      font-weight: 700;
+    }
+
+    .win-text {
+      color: #14603b;
+      font-size: clamp(40px, 8vw, 88px);
+      font-weight: 800;
+      line-height: 1.15;
+      letter-spacing: 0.01em;
+      text-shadow: 0 2px 18px rgba(60, 190, 120, 0.25);
+    }
+
+    body.room-lit #ui {
+      background: rgba(255, 255, 255, 0.82);
+      border-color: rgba(80, 130, 100, 0.35);
+      box-shadow: 0 12px 40px rgba(30, 50, 35, 0.14);
+      color: #163a29;
+    }
+
+    body.room-lit #ui h1 {
+      color: #123a27;
+    }
+
+    body.room-lit #status {
+      color: #2c5e44;
+    }
+
+    body.room-lit .hint {
+      color: #4c6d5a;
+    }
   </style>
 </head>
 
@@ -118,6 +209,13 @@
 
   <canvas id="gameCanvas"></canvas>
   <div id="explosionFlash"></div>
+  <div id="lightsOnFlash"></div>
+  <div id="winOverlay">
+    <div class="win-card">
+      <div class="win-badge">✓</div>
+      <div class="win-text">ปลอดภัยแล้ว</div>
+    </div>
+  </div>
 
   <audio
     id="soundtrack"
@@ -195,9 +293,67 @@
       }
     }
 
-    function muteSoundtrackForBomb() {
+    function muteSoundtrack() {
       bombMuted = true;
       soundtrack.pause();
+    }
+
+    let winAudioContext = null;
+
+    function playWinChime() {
+      if (!soundEnabled) {
+        return;
+      }
+
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) {
+          return;
+        }
+
+        if (!winAudioContext) {
+          winAudioContext = new AudioCtx();
+        }
+
+        const ctx = winAudioContext;
+        if (ctx.state === "suspended") {
+          ctx.resume().catch(() => {});
+        }
+
+        const now = ctx.currentTime;
+
+        // Crisp light-switch click
+        const click = ctx.createOscillator();
+        const clickGain = ctx.createGain();
+        click.type = "square";
+        click.frequency.setValueAtTime(1400, now);
+        click.frequency.exponentialRampToValueAtTime(320, now + 0.035);
+        clickGain.gain.setValueAtTime(0.12, now);
+        clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+        click.connect(clickGain);
+        clickGain.connect(ctx.destination);
+        click.start(now);
+        click.stop(now + 0.05);
+
+        // Warm resolving chime (C5 - E5 - G5 - C6)
+        const notes = [523.25, 659.25, 783.99, 1046.5];
+        notes.forEach((frequency, index) => {
+          const start = now + 0.06 + index * 0.11;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(frequency, start);
+          gain.gain.setValueAtTime(0.0001, start);
+          gain.gain.exponentialRampToValueAtTime(0.16, start + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.0001, start + 1.1);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(start);
+          osc.stop(start + 1.15);
+        });
+      } catch (error) {
+        // Audio is optional; never let it break the visual effect.
+      }
     }
 
     function unlockSoundtrack() {
@@ -268,26 +424,42 @@
     directionalLight.intensity = 0.22;
     directionalLight.diffuse = new BABYLON.Color3(0.55, 0.66, 0.88);
 
-    function createStudioEnvironment(scene) {
+    function createStudioEnvironment(scene, bright = false) {
       const envCanvas = document.createElement("canvas");
       envCanvas.width = 512;
       envCanvas.height = 256;
       const ctx = envCanvas.getContext("2d");
 
-      // dim night sky gradient (no bright studio softboxes)
-      const gradient = ctx.createLinearGradient(0, 0, 0, 256);
-      gradient.addColorStop(0, "#101a2b");
-      gradient.addColorStop(0.5, "#070c15");
-      gradient.addColorStop(1, "#020409");
-      ctx.fillStyle = gradient;
-      ctx.fillRect(0, 0, 512, 256);
+      if (bright) {
+        // Bright room with ceiling light panels and warm lit walls
+        const gradient = ctx.createLinearGradient(0, 0, 0, 256);
+        gradient.addColorStop(0, "#fffaf0");
+        gradient.addColorStop(0.45, "#f2ece1");
+        gradient.addColorStop(1, "#cfc6b6");
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, 512, 256);
 
-      // subtle cool moonlight glints for clear coat & anisotropy reflections
-      ctx.fillStyle = "rgba(150, 185, 230, 0.22)";
-      ctx.fillRect(60, 40, 110, 55);
-      ctx.fillRect(330, 55, 90, 40);
-      ctx.fillStyle = "rgba(110, 155, 220, 0.14)";
-      ctx.fillRect(210, 30, 70, 90);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+        ctx.fillRect(40, 18, 180, 60);
+        ctx.fillRect(292, 18, 180, 60);
+        ctx.fillStyle = "rgba(255, 246, 220, 0.8)";
+        ctx.fillRect(210, 6, 92, 40);
+      } else {
+        // dim night sky gradient (no bright studio softboxes)
+        const gradient = ctx.createLinearGradient(0, 0, 0, 256);
+        gradient.addColorStop(0, "#101a2b");
+        gradient.addColorStop(0.5, "#070c15");
+        gradient.addColorStop(1, "#020409");
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, 512, 256);
+
+        // subtle cool moonlight glints for clear coat & anisotropy reflections
+        ctx.fillStyle = "rgba(150, 185, 230, 0.22)";
+        ctx.fillRect(60, 40, 110, 55);
+        ctx.fillRect(330, 55, 90, 40);
+        ctx.fillStyle = "rgba(110, 155, 220, 0.14)";
+        ctx.fillRect(210, 30, 70, 90);
+      }
 
       return new BABYLON.EquiRectangularCubeTexture(
         envCanvas.toDataURL("image/png"),
@@ -296,7 +468,9 @@
       );
     }
 
-    scene.environmentTexture = createStudioEnvironment(scene);
+    const nightEnvironment = createStudioEnvironment(scene, false);
+    const brightEnvironment = createStudioEnvironment(scene, true);
+    scene.environmentTexture = nightEnvironment;
     scene.environmentIntensity = 0.25;
 
     const board = new BABYLON.TransformNode("board", scene);
@@ -553,6 +727,241 @@
     const BLAST_CENTER = new BABYLON.Vector3(0, 0, 0);
     const GLOW_INTENSITY = 0.9;
 
+    // --- Lights-on win sequence -------------------------------------------
+    const lightsOnFlash = document.getElementById("lightsOnFlash");
+    const winOverlay = document.getElementById("winOverlay");
+
+    const NIGHT_LIGHTING = {
+      clearColor: new BABYLON.Color4(0.004, 0.008, 0.018, 1),
+      hemiIntensity: 0.28,
+      hemiDiffuse: new BABYLON.Color3(0.42, 0.52, 0.72),
+      hemiGround: new BABYLON.Color3(0.02, 0.03, 0.06),
+      dirIntensity: 0.22,
+      dirDiffuse: new BABYLON.Color3(0.55, 0.66, 0.88),
+      envIntensity: 0.25,
+      glowIntensity: GLOW_INTENSITY,
+      ceilingIntensity: 0
+    };
+
+    const ROOM_LIGHTING = {
+      clearColor: new BABYLON.Color4(0.9, 0.88, 0.83, 1),
+      hemiIntensity: 1.1,
+      hemiDiffuse: new BABYLON.Color3(1, 0.97, 0.9),
+      hemiGround: new BABYLON.Color3(0.55, 0.5, 0.44),
+      dirIntensity: 0.95,
+      dirDiffuse: new BABYLON.Color3(1, 0.95, 0.85),
+      envIntensity: 0.95,
+      glowIntensity: 0.25,
+      ceilingIntensity: 22
+    };
+
+    function createRoomWallTexture() {
+      const tex = new BABYLON.DynamicTexture(
+        "roomWallGradient",
+        { width: 512, height: 512 },
+        scene,
+        false
+      );
+      const ctx = tex.getContext();
+      const gradient = ctx.createRadialGradient(256, 170, 30, 256, 250, 420);
+      gradient.addColorStop(0, "#fffdf6");
+      gradient.addColorStop(0.45, "#f3eee4");
+      gradient.addColorStop(1, "#cbc5b8");
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, 512, 512);
+      tex.update();
+      return tex;
+    }
+
+    function createRoomFloorTexture() {
+      const tex = new BABYLON.DynamicTexture(
+        "roomFloorGradient",
+        { width: 512, height: 512 },
+        scene,
+        false
+      );
+      const ctx = tex.getContext();
+      const gradient = ctx.createRadialGradient(256, 256, 20, 256, 256, 250);
+      gradient.addColorStop(0, "rgba(140, 130, 116, 0.55)");
+      gradient.addColorStop(0.32, "rgba(205, 195, 180, 0.25)");
+      gradient.addColorStop(0.72, "#ece6da");
+      gradient.addColorStop(1, "#d8d0c2");
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, 512, 512);
+      tex.update();
+      return tex;
+    }
+
+    function createUnlitRoomMaterial(name, texture) {
+      const mat = new BABYLON.StandardMaterial(name, scene);
+      mat.diffuseColor = BABYLON.Color3.Black();
+      mat.specularColor = BABYLON.Color3.Black();
+      mat.emissiveTexture = texture;
+      mat.disableLighting = true;
+      mat.backFaceCulling = false;
+      mat.transparencyMode = BABYLON.Material.MATERIAL_ALPHABLEND;
+      mat.alpha = 0;
+      return mat;
+    }
+
+    const roomWallMaterial = createUnlitRoomMaterial(
+      "roomWallMaterial",
+      createRoomWallTexture()
+    );
+    const roomWall = BABYLON.MeshBuilder.CreatePlane(
+      "roomWall",
+      { width: 140, height: 90 },
+      scene
+    );
+    roomWall.position.set(0, 4, 18);
+    roomWall.material = roomWallMaterial;
+    roomWall.isPickable = false;
+    roomWall.setEnabled(false);
+
+    const roomFloorMaterial = createUnlitRoomMaterial(
+      "roomFloorMaterial",
+      createRoomFloorTexture()
+    );
+    const roomFloor = BABYLON.MeshBuilder.CreateGround(
+      "roomFloor",
+      { width: 200, height: 200 },
+      scene
+    );
+    roomFloor.position.set(0, -6.7, 0);
+    roomFloor.material = roomFloorMaterial;
+    roomFloor.isPickable = false;
+    roomFloor.setEnabled(false);
+
+    const ceilingLight = new BABYLON.PointLight(
+      "roomCeilingLight",
+      new BABYLON.Vector3(0, 11, -6),
+      scene
+    );
+    ceilingLight.diffuse = new BABYLON.Color3(1, 0.96, 0.88);
+    ceilingLight.specular = new BABYLON.Color3(1, 0.98, 0.92);
+    ceilingLight.range = 45;
+    ceilingLight.intensity = 0;
+
+    let winLightingActive = false;
+    let winLightStartTime = 0;
+    let roomLightLevel = 0;
+    let environmentIsBright = false;
+
+    function lerp(a, b, t) {
+      return a + (b - a) * t;
+    }
+
+    function applyRoomLighting(level) {
+      const t = Math.max(0, Math.min(1, level));
+      const ease = t * t * (3 - 2 * t);
+
+      BABYLON.Color4.LerpToRef(
+        NIGHT_LIGHTING.clearColor,
+        ROOM_LIGHTING.clearColor,
+        ease,
+        scene.clearColor
+      );
+      light.intensity = lerp(NIGHT_LIGHTING.hemiIntensity, ROOM_LIGHTING.hemiIntensity, ease);
+      BABYLON.Color3.LerpToRef(
+        NIGHT_LIGHTING.hemiDiffuse,
+        ROOM_LIGHTING.hemiDiffuse,
+        ease,
+        light.diffuse
+      );
+      BABYLON.Color3.LerpToRef(
+        NIGHT_LIGHTING.hemiGround,
+        ROOM_LIGHTING.hemiGround,
+        ease,
+        light.groundColor
+      );
+
+      directionalLight.intensity = lerp(
+        NIGHT_LIGHTING.dirIntensity,
+        ROOM_LIGHTING.dirIntensity,
+        ease
+      );
+      BABYLON.Color3.LerpToRef(
+        NIGHT_LIGHTING.dirDiffuse,
+        ROOM_LIGHTING.dirDiffuse,
+        ease,
+        directionalLight.diffuse
+      );
+
+      ceilingLight.intensity = lerp(
+        NIGHT_LIGHTING.ceilingIntensity,
+        ROOM_LIGHTING.ceilingIntensity,
+        ease
+      );
+      scene.environmentIntensity = lerp(
+        NIGHT_LIGHTING.envIntensity,
+        ROOM_LIGHTING.envIntensity,
+        ease
+      );
+      ledGlowLayer.intensity = lerp(
+        NIGHT_LIGHTING.glowIntensity,
+        ROOM_LIGHTING.glowIntensity,
+        ease
+      );
+
+      const visible = ease > 0.001;
+      roomWall.setEnabled(visible);
+      roomFloor.setEnabled(visible);
+      roomWallMaterial.alpha = ease;
+      roomFloorMaterial.alpha = ease * 0.9;
+    }
+
+    function triggerWinLights() {
+      if (winLightingActive || roomLightLevel >= 1) {
+        return;
+      }
+
+      // Swap to bright room reflections at the instant of the light-switch flash.
+      if (!environmentIsBright) {
+        scene.environmentTexture = brightEnvironment;
+        environmentIsBright = true;
+      }
+
+      lightsOnFlash.style.transition = "none";
+      lightsOnFlash.style.opacity = "0.92";
+      void lightsOnFlash.offsetWidth;
+      lightsOnFlash.style.transition = "opacity 0.9s ease-out";
+      lightsOnFlash.style.opacity = "0";
+
+      document.body.classList.add("room-lit");
+      winOverlay.classList.add("visible");
+      winLightStartTime = performance.now();
+      winLightingActive = true;
+      playWinChime();
+    }
+
+    function resetRoomLighting() {
+      winLightingActive = false;
+      roomLightLevel = 0;
+      if (environmentIsBright) {
+        scene.environmentTexture = nightEnvironment;
+        environmentIsBright = false;
+      }
+      lightsOnFlash.style.transition = "none";
+      lightsOnFlash.style.opacity = "0";
+      winOverlay.classList.remove("visible");
+      document.body.classList.remove("room-lit");
+      applyRoomLighting(0);
+    }
+
+    function updateRoomLighting() {
+      if (!winLightingActive) {
+        return;
+      }
+
+      // Wall-clock timing keeps the switch-on ~1.1s regardless of frame rate.
+      roomLightLevel = Math.min(1, (performance.now() - winLightStartTime) / 1100);
+      applyRoomLighting(roomLightLevel);
+
+      if (roomLightLevel >= 1) {
+        winLightingActive = false;
+      }
+    }
+
     let explosion = null;
     let sceneDestroyed = false;
     let explosionAudioContext = null;
@@ -681,6 +1090,7 @@
       explosionFlash.style.transition = "none";
       explosionFlash.style.opacity = "0";
       sceneDestroyed = false;
+      resetRoomLighting();
     }
 
     function disposeExplosionEffects() {
@@ -1628,7 +2038,7 @@
 
     function loseGame(clickedCell) {
       gameOver = true;
-      muteSoundtrackForBomb();
+      muteSoundtrack();
       playTimerCountdown();
 
       for (let row = 0; row < ROWS; row++) {
@@ -1657,8 +2067,10 @@
       }
 
       gameOver = true;
+      muteSoundtrack();
       clearTimerCountdown();
       setTimerDigit(0);
+      triggerWinLights();
 
       for (let row = 0; row < ROWS; row++) {
         for (let col = 0; col < COLS; col++) {
@@ -1670,7 +2082,7 @@
         }
       }
 
-      setStatus("ชนะแล้ว! คุณเปิดทุกช่องที่ไม่มีระเบิดได้สำเร็จ");
+      setStatus("ปลอดภัยแล้ว! คุณเปิดทุกช่องที่ไม่มีระเบิดได้สำเร็จ — กด “เริ่มใหม่” เพื่อเล่นอีกครั้ง");
     }
 
     function updateStatus() {
@@ -1800,7 +2212,9 @@
     buildBoard();
 
     engine.runRenderLoop(() => {
-      updateExplosion(engine.getDeltaTime() / 1000);
+      const dt = engine.getDeltaTime() / 1000;
+      updateExplosion(dt);
+      updateRoomLighting();
       scene.render();
     });
   </script>
