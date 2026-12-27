@@ -189,7 +189,7 @@
 
 <body>
   <div id="ui">
-    <h1>3D Cylinder Minesweeper</h1>
+    <h1>Detonator 360</h1>
     <div id="status">กำลังสร้างเกม...</div>
 
     <div class="controls">
@@ -2138,9 +2138,8 @@
       }
 
       if (pointerState.moved) {
-        // Inverted drag: dragging right increases Y rotation, moving the front face left (screen -X)
-        // for a camera looking along +Z.
-        board.rotation.y += deltaX * 0.012;
+        // Drag follows the cursor: dragging right decreases Y rotation, moving the front face right.
+        board.rotation.y -= deltaX * 0.012;
         canvas.style.cursor = "grabbing";
       }
 
