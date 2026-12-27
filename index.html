@@ -115,6 +115,13 @@
       document.write('<script src="https://cdn.babylonjs.com/babylon.js"><\/script>');
     }
   </script>
+  <script src="babylonjs.loaders.min.js"></script>
+  <script>
+    if (typeof BABYLON !== "undefined" && !BABYLON.SceneLoader.IsPluginForExtensionAvailable(".glb")) {
+      document.write('<script src="https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js"><\/script>');
+    }
+  </script>
+  <script src="assets/model/tactical_timer_charge.base64.js"></script>
 
   <script>
     const canvas = document.getElementById("gameCanvas");
@@ -595,6 +602,209 @@
 
     buildCoreLEDs();
 
+    // --- Tactical timer charge GLB prop (right side, isometric presentation) ---
+    const TIMER_ROOT_URL = "assets/model/";
+    const TIMER_FILE = "tactical_timer_charge.glb";
+    const TIMER_SCALE = 18; // model is authored in meters (0.18 m tall)
+    const TIMER_PITCH = 0.40; // isometric elevation matching preview_quad ISO view
+
+    const SEGMENT_MASKS = {
+      0: "abcdef",
+      1: "bc",
+      2: "abdeg",
+      3: "abcdg",
+      4: "bcfg",
+      5: "acdfg",
+      6: "acdefg",
+      7: "abc",
+      8: "abcdefg",
+      9: "abcdfg"
+    };
+
+    let timerRoot = null;
+    let timerTiltNode = null;
+    let timerYawNode = null;
+    let timerSegments = {};
+    let timerCountdown = null;
+
+    function setTimerDigit(digit) {
+      const mask = SEGMENT_MASKS[digit];
+      if (!mask) {
+        return;
+      }
+
+      for (const [name, mesh] of Object.entries(timerSegments)) {
+        mesh.setEnabled(mask.includes(name.slice(4)));
+      }
+    }
+
+    function clearTimerCountdown() {
+      if (timerCountdown !== null) {
+        clearInterval(timerCountdown);
+        timerCountdown = null;
+      }
+    }
+
+    function playTimerCountdown() {
+      clearTimerCountdown();
+      let digit = 3;
+      setTimerDigit(digit);
+      timerCountdown = setInterval(() => {
+        digit -= 1;
+        setTimerDigit(digit);
+        if (digit <= 0) {
+          clearTimerCountdown();
+        }
+      }, 700);
+    }
+
+    function positionTimerCharge() {
+      if (!timerRoot) {
+        return;
+      }
+
+      const aspect = engine.getAspectRatio(camera);
+      const distance = timerRoot.position.z - camera.position.z - 2.4;
+      const nearHalf = distance * Math.tan(camera.fov / 2) * aspect;
+      const fitScale = Math.min(1, Math.max(0.55, (nearHalf - 3.2) / 4.6));
+      timerRoot.scaling.setAll(TIMER_SCALE * fitScale);
+      timerRoot.position.x = Math.min(6.5, nearHalf - 0.25 - 2.1 * fitScale);
+
+      // Match the reference ISO: front display turned lower-left, vented right
+      // side on the right, and straight (unrolled) vertical edges.
+      if (timerYawNode && timerTiltNode) {
+        const dx = camera.position.x - timerRoot.position.x;
+        const dz = camera.position.z - timerRoot.position.z;
+        const len = Math.hypot(dx, dz) || 1;
+        const camAzimuth = Math.atan2(-dx, -dz);
+
+        // Match the reference ISO: front display lower-left, vented right side visible
+        timerYawNode.rotation.y = Math.PI + camAzimuth + 0.75;
+
+        // Pitch around the camera-facing horizontal axis (no screen roll)
+        const pitchAxis = new BABYLON.Vector3(-dz / len, 0, dx / len);
+        timerTiltNode.rotationQuaternion = BABYLON.Quaternion.RotationAxis(
+          pitchAxis,
+          -TIMER_PITCH
+        );
+      }
+    }
+
+    async function loadTimerChargeProp() {
+      if (!BABYLON.SceneLoader.IsPluginForExtensionAvailable(".glb")) {
+        console.warn("glTF loader plugin unavailable; skipping timer charge prop");
+        return;
+      }
+
+      const dataUri = window.TACTICAL_TIMER_CHARGE_GLB_B64
+        ? "data:model/gltf-binary;base64," + window.TACTICAL_TIMER_CHARGE_GLB_B64
+        : null;
+
+      let result;
+      if (location.protocol === "file:" && dataUri) {
+        // Browsers block XHR to local files, so decode the bundled copy directly.
+        result = await BABYLON.SceneLoader.ImportMeshAsync("", "", dataUri, scene);
+      } else {
+        try {
+          result = await BABYLON.SceneLoader.ImportMeshAsync(
+            "",
+            TIMER_ROOT_URL,
+            TIMER_FILE,
+            scene
+          );
+        } catch (error) {
+          if (!dataUri) {
+            console.warn("Could not load timer charge GLB:", error);
+            return;
+          }
+          result = await BABYLON.SceneLoader.ImportMeshAsync("", "", dataUri, scene);
+        }
+      }
+
+      timerRoot = new BABYLON.TransformNode("tacticalTimerCharge", scene);
+      timerRoot.position.set(6.5, -1.7, -1.2);
+      timerRoot.scaling.setAll(TIMER_SCALE);
+
+      // Nested pitch -> yaw avoids Euler roll; pitch axis is set by positionTimerCharge()
+      // to face the camera so vertical edges stay straight in the ISO view.
+      const timerTilt = new BABYLON.TransformNode("timerTilt", scene);
+      timerTilt.parent = timerRoot;
+      timerTiltNode = timerTilt;
+
+      const timerYaw = new BABYLON.TransformNode("timerYaw", scene);
+      timerYaw.parent = timerTilt;
+      timerYawNode = timerYaw;
+
+      const emissiveMaterialNames = new Set([
+        "emissive_red_seg",
+        "led_red",
+        "led_green",
+        "led_amber"
+      ]);
+      const tunedMaterials = new Set();
+
+      for (const mesh of result.meshes) {
+        mesh.isPickable = false;
+
+        if (!mesh.parent) {
+          mesh.parent = timerYaw;
+        }
+
+        const material = mesh.material;
+        if (material && !tunedMaterials.has(material)) {
+          tunedMaterials.add(material);
+
+          if (emissiveMaterialNames.has(material.name)) {
+            ledGlowLayer.addIncludedOnlyMesh(mesh);
+            if (material.emissiveColor) {
+              material.emissiveColor = material.emissiveColor.scale(2.2);
+            }
+          } else if (material.name === "gunmetal") {
+            // Authored for a bright studio; lift slightly so details read in the night scene
+            material.albedoColor = material.albedoColor.scale(2.6);
+            material.metallic = 0.55;
+          } else if (material.name === "dark_matte") {
+            material.albedoColor = material.albedoColor.scale(2.4);
+          }
+        } else if (material && emissiveMaterialNames.has(material.name)) {
+          ledGlowLayer.addIncludedOnlyMesh(mesh);
+        }
+
+        if (mesh.name.startsWith("seg_")) {
+          timerSegments[mesh.name] = mesh;
+        }
+      }
+
+      // Local fill + screen spill so the dark gunmetal reads against the night scene
+      const timerFill = new BABYLON.PointLight(
+        "timerFillLight",
+        new BABYLON.Vector3(5, 3.8, -6.5),
+        scene
+      );
+      timerFill.diffuse = new BABYLON.Color3(0.76, 0.85, 1);
+      timerFill.specular = new BABYLON.Color3(0.85, 0.9, 1);
+      timerFill.intensity = 3.2;
+      timerFill.range = 16;
+
+      const screenGlow = new BABYLON.PointLight(
+        "timerScreenLight",
+        new BABYLON.Vector3(-0.01, 0.125, 0.13),
+        scene
+      );
+      screenGlow.parent = timerYaw;
+      screenGlow.diffuse = new BABYLON.Color3(1, 0.08, 0.06);
+      screenGlow.specular = new BABYLON.Color3(1, 0.1, 0.08);
+      screenGlow.intensity = 0.55;
+      screenGlow.range = 3;
+
+      positionTimerCharge();
+      setTimerDigit(gameOver ? 0 : 3);
+    }
+
+    loadTimerChargeProp().catch(error => {
+      console.warn("Failed to load tactical timer charge:", error);
+    });
+
     function setStatus(message) {
       statusElement.innerHTML = message;
     }
@@ -684,6 +894,8 @@
       }
 
       board.rotation.y = 0;
+      clearTimerCountdown();
+      setTimerDigit(3);
 
       setStatus(
         `ระเบิด: ${TOTAL_MINES} ลูก | เปิดแล้ว: 0 / ${ROWS * COLS - TOTAL_MINES}`
@@ -831,6 +1043,7 @@
 
     function loseGame(clickedCell) {
       gameOver = true;
+      playTimerCountdown();
 
       for (let row = 0; row < ROWS; row++) {
         for (let col = 0; col < COLS; col++) {
@@ -858,6 +1071,8 @@
       }
 
       gameOver = true;
+      clearTimerCountdown();
+      setTimerDigit(0);
 
       for (let row = 0; row < ROWS; row++) {
         for (let col = 0; col < COLS; col++) {
@@ -925,7 +1140,9 @@
       }
 
       if (pointerState.moved) {
-        board.rotation.y += deltaX * 0.012;
+        // Dragging right should pull the front face to the right (screen +X),
+        // which is a negative Y rotation for a camera looking along +Z.
+        board.rotation.y -= deltaX * 0.012;
         canvas.style.cursor = "grabbing";
       }
 
@@ -964,11 +1181,11 @@
     });
 
     leftButton.addEventListener("click", () => {
-      board.rotation.y -= Math.PI / 7;
+      board.rotation.y += Math.PI / 7;
     });
 
     rightButton.addEventListener("click", () => {
-      board.rotation.y += Math.PI / 7;
+      board.rotation.y -= Math.PI / 7;
     });
 
     restartButton.addEventListener("click", () => {
@@ -977,11 +1194,11 @@
 
     window.addEventListener("keydown", event => {
       if (event.key === "ArrowLeft") {
-        board.rotation.y -= Math.PI / 14;
+        board.rotation.y += Math.PI / 14;
       }
 
       if (event.key === "ArrowRight") {
-        board.rotation.y += Math.PI / 14;
+        board.rotation.y -= Math.PI / 14;
       }
 
       if (event.key.toLowerCase() === "r") {
@@ -991,6 +1208,7 @@
 
     window.addEventListener("resize", () => {
       engine.resize();
+      positionTimerCharge();
     });
 
     buildBoard();
