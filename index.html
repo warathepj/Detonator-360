@@ -77,6 +77,22 @@
       font-size: 12px;
       line-height: 1.5;
     }
+
+    #explosionFlash {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      pointer-events: none;
+      opacity: 0;
+      background: radial-gradient(
+        circle at 50% 50%,
+        rgba(255, 255, 255, 1) 0%,
+        rgba(255, 226, 160, 0.96) 22%,
+        rgba(255, 118, 24, 0.7) 52%,
+        rgba(120, 20, 0, 0.25) 78%,
+        rgba(0, 0, 0, 0) 100%
+      );
+    }
   </style>
 </head>
 
@@ -101,6 +117,7 @@
   </div>
 
   <canvas id="gameCanvas"></canvas>
+  <div id="explosionFlash"></div>
 
   <audio
     id="soundtrack"
@@ -530,6 +547,533 @@
     });
     ledGlowLayer.intensity = 0.9;
 
+    // --- Full-screen destruction sequence ---------------------------------
+    const explosionFlash = document.getElementById("explosionFlash");
+    const CAMERA_HOME = new BABYLON.Vector3(0, 2.5, -15);
+    const BLAST_CENTER = new BABYLON.Vector3(0, 0, 0);
+    const GLOW_INTENSITY = 0.9;
+
+    let explosion = null;
+    let sceneDestroyed = false;
+    let explosionAudioContext = null;
+    let cachedSparkTexture = null;
+    let cachedSmokeTexture = null;
+
+    function createRadialParticleTexture(name, stops) {
+      const texCanvas = document.createElement("canvas");
+      texCanvas.width = 64;
+      texCanvas.height = 64;
+      const ctx = texCanvas.getContext("2d");
+      const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+      for (const [offset, color] of stops) {
+        gradient.addColorStop(offset, color);
+      }
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, 64, 64);
+      return new BABYLON.Texture(texCanvas.toDataURL("image/png"), scene);
+    }
+
+    function getSparkTexture() {
+      if (!cachedSparkTexture) {
+        cachedSparkTexture = createRadialParticleTexture("sparkParticle", [
+          [0, "rgba(255,255,255,1)"],
+          [0.3, "rgba(255,225,150,0.95)"],
+          [0.7, "rgba(255,110,20,0.45)"],
+          [1, "rgba(255,60,0,0)"]
+        ]);
+      }
+      return cachedSparkTexture;
+    }
+
+    function getSmokeTexture() {
+      if (!cachedSmokeTexture) {
+        cachedSmokeTexture = createRadialParticleTexture("smokeParticle", [
+          [0, "rgba(255,255,255,0.9)"],
+          [0.45, "rgba(230,230,230,0.45)"],
+          [1, "rgba(180,180,180,0)"]
+        ]);
+      }
+      return cachedSmokeTexture;
+    }
+
+    function playExplosionSound() {
+      if (!soundEnabled) {
+        return;
+      }
+
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) {
+          return;
+        }
+
+        if (!explosionAudioContext) {
+          explosionAudioContext = new AudioCtx();
+        }
+
+        const ctx = explosionAudioContext;
+        if (ctx.state === "suspended") {
+          ctx.resume().catch(() => {});
+        }
+
+        const now = ctx.currentTime;
+        const duration = 1.9;
+
+        // Sub-bass detonation thump
+        const osc = ctx.createOscillator();
+        const oscGain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(120, now);
+        osc.frequency.exponentialRampToValueAtTime(24, now + 0.9);
+        oscGain.gain.setValueAtTime(0.9, now);
+        oscGain.gain.exponentialRampToValueAtTime(0.001, now + 1.3);
+        osc.connect(oscGain);
+        oscGain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 1.35);
+
+        // Filtered noise blast + debris tail
+        const sampleCount = Math.floor(ctx.sampleRate * duration);
+        const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < sampleCount; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+        const noise = ctx.createBufferSource();
+        noise.buffer = buffer;
+        const filter = ctx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(3200, now);
+        filter.frequency.exponentialRampToValueAtTime(180, now + duration);
+        const noiseGain = ctx.createGain();
+        noiseGain.gain.setValueAtTime(0.75, now);
+        noiseGain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+        noise.connect(filter);
+        filter.connect(noiseGain);
+        noiseGain.connect(ctx.destination);
+        noise.start(now);
+        noise.stop(now + duration);
+      } catch (error) {
+        // Audio is optional; never let it break the visual effect.
+      }
+    }
+
+    function restoreWorld() {
+      core.setEnabled(true);
+      topRing.setEnabled(true);
+      bottomRing.setEnabled(true);
+      if (timerRoot) {
+        timerRoot.setEnabled(true);
+      }
+
+      const timerFill = scene.getLightByName("timerFillLight");
+      if (timerFill) {
+        timerFill.setEnabled(true);
+      }
+      const screenGlow = scene.getLightByName("timerScreenLight");
+      if (screenGlow) {
+        screenGlow.setEnabled(true);
+      }
+
+      camera.position.copyFrom(CAMERA_HOME);
+      camera.setTarget(BLAST_CENTER);
+      ledGlowLayer.intensity = GLOW_INTENSITY;
+      explosionFlash.style.transition = "none";
+      explosionFlash.style.opacity = "0";
+      sceneDestroyed = false;
+    }
+
+    function disposeExplosionEffects() {
+      if (!explosion) {
+        return;
+      }
+      for (const system of explosion.systems) {
+        system.stop();
+        system.dispose();
+      }
+      for (const mesh of explosion.meshes) {
+        mesh.dispose();
+      }
+      for (const mat of explosion.materials) {
+        mat.dispose();
+      }
+      for (const mat of explosion.debrisMaterials) {
+        mat.dispose();
+      }
+      if (explosion.light) {
+        explosion.light.dispose();
+      }
+      explosion = null;
+      ledGlowLayer.intensity = GLOW_INTENSITY;
+    }
+
+    function clearExplosion() {
+      disposeExplosionEffects();
+      restoreWorld();
+    }
+
+    function getDebrisMaterial(source) {
+      if (!source || typeof source.clone !== "function") {
+        return null;
+      }
+      const key = source.uniqueId;
+      if (!explosion.debrisMatMap.has(key)) {
+        const clone = source.clone(`debrisMat_${source.name}_${key}`);
+        clone.alpha = 1;
+        clone.backFaceCulling = false;
+        explosion.debrisMaterials.push(clone);
+        explosion.debrisMatMap.set(key, clone);
+      }
+      return explosion.debrisMatMap.get(key);
+    }
+
+    function spawnDebris(origin, sourceMaterial, size, speedBoost = 1) {
+      const scale = size * (0.65 + Math.random() * 0.7);
+      const shard = BABYLON.MeshBuilder.CreateBox(
+        `debris_${explosion.meshes.length}`,
+        {
+          width: scale,
+          height: scale * (0.45 + Math.random() * 0.8),
+          depth: scale * (0.35 + Math.random() * 0.7)
+        },
+        scene
+      );
+      shard.position.copyFrom(origin);
+      shard.rotation.set(
+        Math.random() * Math.PI * 2,
+        Math.random() * Math.PI * 2,
+        Math.random() * Math.PI * 2
+      );
+      shard.material = getDebrisMaterial(sourceMaterial);
+      shard.isPickable = false;
+
+      const outward = origin.subtract(BLAST_CENTER);
+      if (outward.lengthSquared() < 0.02) {
+        outward.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5);
+      }
+      outward.normalize();
+
+      const speed = (7 + Math.random() * 17) * speedBoost;
+      const velocity = outward.scale(speed).add(
+        new BABYLON.Vector3(
+          (Math.random() - 0.5) * 4,
+          2 + Math.random() * 7,
+          (Math.random() - 0.5) * 4
+        )
+      );
+      const spin = new BABYLON.Vector3(
+        (Math.random() - 0.5) * 16,
+        (Math.random() - 0.5) * 16,
+        (Math.random() - 0.5) * 16
+      );
+
+      explosion.debris.push({ mesh: shard, velocity, spin });
+      explosion.meshes.push(shard);
+    }
+
+    function addFireball(from, to, duration, color, peakAlpha, delay = 0, glow = true) {
+      const mat = new BABYLON.StandardMaterial(`fireballMat_${explosion.meshes.length}`, scene);
+      mat.emissiveColor = color;
+      mat.diffuseColor = color.scale(0.15);
+      mat.disableLighting = true;
+      mat.backFaceCulling = false;
+      mat.alpha = peakAlpha;
+
+      const sphere = BABYLON.MeshBuilder.CreateSphere(
+        `fireball_${explosion.meshes.length}`,
+        { diameter: 2, segments: 24 },
+        scene
+      );
+      sphere.position.copyFrom(BLAST_CENTER);
+      sphere.scaling.setAll(from);
+      sphere.material = mat;
+      sphere.isPickable = false;
+      if (glow) {
+        ledGlowLayer.addIncludedOnlyMesh(sphere);
+      }
+
+      explosion.fireballs.push({
+        mesh: sphere,
+        material: mat,
+        from,
+        to,
+        duration,
+        peakAlpha,
+        delay
+      });
+      explosion.meshes.push(sphere);
+      explosion.materials.push(mat);
+    }
+
+    function addShockwave(delay, thickness, maxScale, duration, color) {
+      const mat = new BABYLON.StandardMaterial(`shockwaveMat_${explosion.meshes.length}`, scene);
+      mat.emissiveColor = color;
+      mat.disableLighting = true;
+      mat.backFaceCulling = false;
+      mat.alpha = 0.9;
+
+      const ring = BABYLON.MeshBuilder.CreateTorus(
+        `shockwave_${explosion.meshes.length}`,
+        { diameter: 2, thickness, tessellation: 64 },
+        scene
+      );
+      ring.position.copyFrom(BLAST_CENTER);
+      ring.rotation.x = Math.PI / 2;
+      ring.scaling.setAll(0.4);
+      ring.material = mat;
+      ring.isPickable = false;
+      ledGlowLayer.addIncludedOnlyMesh(ring);
+
+      explosion.shockwaves.push({
+        mesh: ring,
+        material: mat,
+        from: 0.4,
+        to: maxScale,
+        duration,
+        peakAlpha: 0.9,
+        delay
+      });
+      explosion.meshes.push(ring);
+      explosion.materials.push(mat);
+    }
+
+    function addBurstParticles() {
+      const sparks = new BABYLON.ParticleSystem("explosionSparks", 900, scene);
+      sparks.particleTexture = getSparkTexture();
+      sparks.emitter = BLAST_CENTER.clone();
+      sparks.minEmitBox = new BABYLON.Vector3(-0.7, -0.7, -0.7);
+      sparks.maxEmitBox = new BABYLON.Vector3(0.7, 0.7, 0.7);
+      sparks.color1 = new BABYLON.Color4(1, 0.92, 0.55, 1);
+      sparks.color2 = new BABYLON.Color4(1, 0.38, 0.06, 1);
+      sparks.colorDead = new BABYLON.Color4(0.35, 0.04, 0, 0);
+      sparks.minSize = 0.14;
+      sparks.maxSize = 0.5;
+      sparks.minLifeTime = 0.35;
+      sparks.maxLifeTime = 1.35;
+      sparks.emitRate = 0;
+      sparks.manualEmitCount = 900;
+      sparks.blendMode = BABYLON.ParticleSystem.BLENDMODE_ADD;
+      sparks.direction1 = new BABYLON.Vector3(-1, -0.4, -1);
+      sparks.direction2 = new BABYLON.Vector3(1, 1, 1);
+      sparks.minEmitPower = 8;
+      sparks.maxEmitPower = 32;
+      sparks.gravity = new BABYLON.Vector3(0, -14, 0);
+      sparks.updateSpeed = 0.014;
+      sparks.start();
+      explosion.systems.push(sparks);
+
+      const smoke = new BABYLON.ParticleSystem("explosionSmoke", 220, scene);
+      smoke.particleTexture = getSmokeTexture();
+      smoke.emitter = BLAST_CENTER.clone();
+      smoke.minEmitBox = new BABYLON.Vector3(-1.2, -1.2, -1.2);
+      smoke.maxEmitBox = new BABYLON.Vector3(1.2, 1.2, 1.2);
+      smoke.color1 = new BABYLON.Color4(0.26, 0.23, 0.22, 0.6);
+      smoke.color2 = new BABYLON.Color4(0.09, 0.09, 0.1, 0.45);
+      smoke.colorDead = new BABYLON.Color4(0.02, 0.02, 0.03, 0);
+      smoke.minSize = 1.4;
+      smoke.maxSize = 4.2;
+      smoke.minLifeTime = 1.4;
+      smoke.maxLifeTime = 3.0;
+      smoke.emitRate = 0;
+      smoke.manualEmitCount = 220;
+      smoke.blendMode = BABYLON.ParticleSystem.BLENDMODE_STANDARD;
+      smoke.direction1 = new BABYLON.Vector3(-1, 0, -1);
+      smoke.direction2 = new BABYLON.Vector3(1, 1, 1);
+      smoke.minEmitPower = 3;
+      smoke.maxEmitPower = 12;
+      smoke.gravity = new BABYLON.Vector3(0, 1.6, 0);
+      smoke.updateSpeed = 0.01;
+      smoke.start();
+      explosion.systems.push(smoke);
+    }
+
+    function triggerExplosion() {
+      if (explosion || sceneDestroyed) {
+        return;
+      }
+
+      explosion = {
+        elapsed: 0,
+        startTime: performance.now(),
+        debris: [],
+        debrisMaterials: [],
+        debrisMatMap: new Map(),
+        fireballs: [],
+        shockwaves: [],
+        systems: [],
+        meshes: [],
+        materials: [],
+        light: null,
+        shakeDuration: 1.5
+      };
+
+      playExplosionSound();
+
+      // Turn every visible game object into flying shards, then hide the originals.
+      const boardMeshes = board.getChildMeshes(false);
+      for (const mesh of boardMeshes) {
+        if (!mesh.isEnabled()) {
+          continue;
+        }
+        const origin = mesh.getAbsolutePosition().clone();
+        const isCell = mesh.metadata && mesh.metadata.type === "cell";
+        spawnDebris(origin, mesh.material, isCell ? 0.5 : 0.42);
+        if (isCell && Math.random() < 0.5) {
+          spawnDebris(origin, mesh.material, 0.3, 1.25);
+        }
+        mesh.setEnabled(false);
+      }
+
+      // Extra chunks from the cylinder core surface and the two metal rings.
+      for (let i = 0; i < 48; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const y = (Math.random() - 0.5) * 12;
+        const origin = new BABYLON.Vector3(
+          Math.sin(angle) * CORE_RADIUS,
+          y,
+          Math.cos(angle) * CORE_RADIUS
+        );
+        spawnDebris(origin, coreMaterial, 0.55, 1.1);
+      }
+      for (const ringY of [6, -6]) {
+        for (let i = 0; i < 12; i++) {
+          const angle = (i / 12) * Math.PI * 2;
+          spawnDebris(
+            new BABYLON.Vector3(Math.sin(angle) * 2.42, ringY, Math.cos(angle) * 2.42),
+            topRing.material,
+            0.35,
+            1.2
+          );
+        }
+      }
+
+      // Shatter the tactical timer prop into its own component pieces.
+      if (timerRoot) {
+        for (const mesh of timerRoot.getChildMeshes(false)) {
+          if (!mesh.isEnabled()) {
+            continue;
+          }
+          spawnDebris(mesh.getAbsolutePosition().clone(), mesh.material, 0.38, 1.15);
+        }
+        timerRoot.setEnabled(false);
+      }
+
+      const timerFill = scene.getLightByName("timerFillLight");
+      if (timerFill) {
+        timerFill.setEnabled(false);
+      }
+      const screenGlow = scene.getLightByName("timerScreenLight");
+      if (screenGlow) {
+        screenGlow.setEnabled(false);
+      }
+      core.setEnabled(false);
+      topRing.setEnabled(false);
+      bottomRing.setEnabled(false);
+      sceneDestroyed = true;
+
+      // Blast light, fireball layers, shockwaves, sparks and smoke.
+      const blastLight = new BABYLON.PointLight("blastLight", BLAST_CENTER.clone(), scene);
+      blastLight.diffuse = new BABYLON.Color3(1, 0.55, 0.2);
+      blastLight.specular = new BABYLON.Color3(1, 0.8, 0.45);
+      blastLight.intensity = 45;
+      blastLight.range = 70;
+      explosion.light = blastLight;
+
+      addFireball(0.3, 6.5, 0.65, new BABYLON.Color3(1, 0.96, 0.82), 1.0);
+      addFireball(0.5, 12, 1.25, new BABYLON.Color3(1, 0.42, 0.05), 0.85, 0.03);
+      addFireball(0.8, 16, 1.7, new BABYLON.Color3(0.85, 0.11, 0.02), 0.6, 0.06);
+      addFireball(1.0, 21, 2.5, new BABYLON.Color3(0.09, 0.08, 0.08), 0.35, 0.12, false);
+      addShockwave(0, 0.18, 34, 1.1, new BABYLON.Color3(1, 0.72, 0.35));
+      addShockwave(0.14, 0.09, 44, 1.35, new BABYLON.Color3(1, 0.3, 0.08));
+      addBurstParticles();
+
+      ledGlowLayer.intensity = 1.8;
+
+      explosionFlash.style.transition = "none";
+      explosionFlash.style.opacity = "1";
+      void explosionFlash.offsetWidth;
+      explosionFlash.style.transition = "opacity 0.95s ease-out";
+      explosionFlash.style.opacity = "0";
+
+      setStatus("ระเบิดทำงาน! ทุกสิ่งบนหน้าจอถูกทำลาย — กด “เริ่มใหม่” เพื่อเล่นอีกครั้ง");
+    }
+
+    function updateExplosion(dt) {
+      if (!explosion) {
+        return;
+      }
+
+      const step = Math.min(dt, 0.05);
+      explosion.elapsed = (performance.now() - explosion.startTime) / 1000;
+      const e = explosion.elapsed;
+
+      for (const item of explosion.debris) {
+        item.velocity.y -= 16 * step;
+        item.velocity.scaleInPlace(1 - 0.25 * step);
+        item.mesh.position.addInPlace(item.velocity.scale(step));
+        item.mesh.rotation.x += item.spin.x * step;
+        item.mesh.rotation.y += item.spin.y * step;
+        item.mesh.rotation.z += item.spin.z * step;
+      }
+
+      const debrisAlpha = e < 1.9
+        ? 1
+        : Math.max(0, 1 - (e - 1.9) / 1.2);
+      for (const mat of explosion.debrisMaterials) {
+        mat.alpha = debrisAlpha;
+      }
+
+      for (const item of explosion.fireballs) {
+        const local = e - item.delay;
+        if (local < 0) {
+          item.mesh.setEnabled(false);
+          continue;
+        }
+        const p = Math.min(1, local / item.duration);
+        item.mesh.setEnabled(p < 1);
+        item.mesh.scaling.setAll(
+          item.from + (item.to - item.from) * (1 - Math.pow(1 - p, 2))
+        );
+        item.material.alpha = item.peakAlpha * Math.pow(1 - p, 1.4);
+      }
+
+      for (const item of explosion.shockwaves) {
+        const local = e - item.delay;
+        if (local < 0) {
+          item.mesh.setEnabled(false);
+          continue;
+        }
+        const p = Math.min(1, local / item.duration);
+        item.mesh.setEnabled(p < 1);
+        item.mesh.scaling.setAll(
+          item.from + (item.to - item.from) * (1 - Math.pow(1 - p, 2.2))
+        );
+        item.material.alpha = item.peakAlpha * Math.pow(1 - p, 1.6);
+      }
+
+      if (explosion.light) {
+        explosion.light.intensity = 45 * Math.pow(Math.max(0, 1 - e / 0.75), 2);
+      }
+
+      if (e < explosion.shakeDuration) {
+        const amp = 0.75 * Math.pow(1 - e / explosion.shakeDuration, 2);
+        camera.position.set(
+          CAMERA_HOME.x + (Math.random() - 0.5) * amp * 2,
+          CAMERA_HOME.y + (Math.random() - 0.5) * amp * 2,
+          CAMERA_HOME.z + (Math.random() - 0.5) * amp
+        );
+        camera.setTarget(BLAST_CENTER);
+        camera.rotation.z = (Math.random() - 0.5) * amp * 0.12;
+      } else {
+        camera.position.copyFrom(CAMERA_HOME);
+        camera.setTarget(BLAST_CENTER);
+      }
+
+      if (e > 3.3) {
+        disposeExplosionEffects();
+      }
+    }
+
     function shuffle(array) {
       for (let i = array.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
@@ -690,6 +1234,7 @@
         setTimerDigit(digit);
         if (digit <= 0) {
           clearTimerCountdown();
+          triggerExplosion();
         }
       }, 700);
     }
@@ -906,6 +1451,8 @@
     }
 
     function buildBoard() {
+      clearExplosion();
+
       for (const row of cells) {
         for (const cell of row) {
           cell.button.dispose();
@@ -1253,6 +1800,7 @@
     buildBoard();
 
     engine.runRenderLoop(() => {
+      updateExplosion(engine.getDeltaTime() / 1000);
       scene.render();
     });
   </script>
