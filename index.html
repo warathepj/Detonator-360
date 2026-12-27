@@ -109,6 +109,12 @@
     preload="auto"
   ></audio>
 
+  <audio
+    id="countdownBeeps"
+    src="assets/audio/countdown_beeps_1000hz.wav"
+    preload="auto"
+  ></audio>
+
   <script src="babylon.js"></script>
   <script>
     if (typeof BABYLON === "undefined") {
@@ -131,14 +137,36 @@
     const restartButton = document.getElementById("restartButton");
     const soundButton = document.getElementById("soundButton");
     const soundtrack = document.getElementById("soundtrack");
+    const countdownBeeps = document.getElementById("countdownBeeps");
 
     const SOUNDTRACK_VOLUME = 0.45;
+    const COUNTDOWN_BEEPS_VOLUME = 0.9;
     let soundEnabled = true;
+    let bombMuted = false;
 
     soundtrack.volume = SOUNDTRACK_VOLUME;
+    countdownBeeps.volume = COUNTDOWN_BEEPS_VOLUME;
+
+    function playCountdownBeeps() {
+      if (!soundEnabled) {
+        return;
+      }
+
+      countdownBeeps.currentTime = 0;
+      const playback = countdownBeeps.play();
+
+      if (playback && typeof playback.catch === "function") {
+        playback.catch(() => {});
+      }
+    }
+
+    function stopCountdownBeeps() {
+      countdownBeeps.pause();
+      countdownBeeps.currentTime = 0;
+    }
 
     function playSoundtrack() {
-      if (!soundEnabled) {
+      if (!soundEnabled || bombMuted) {
         return;
       }
 
@@ -150,8 +178,13 @@
       }
     }
 
+    function muteSoundtrackForBomb() {
+      bombMuted = true;
+      soundtrack.pause();
+    }
+
     function unlockSoundtrack() {
-      if (!soundEnabled) {
+      if (!soundEnabled || bombMuted) {
         return;
       }
 
@@ -172,6 +205,7 @@
         playSoundtrack();
       } else {
         soundtrack.pause();
+        stopCountdownBeeps();
       }
 
       soundButton.textContent = soundEnabled ? "เสียง: เปิด" : "เสียง: ปิด";
@@ -643,10 +677,12 @@
         clearInterval(timerCountdown);
         timerCountdown = null;
       }
+      stopCountdownBeeps();
     }
 
     function playTimerCountdown() {
       clearTimerCountdown();
+      playCountdownBeeps();
       let digit = 3;
       setTimerDigit(digit);
       timerCountdown = setInterval(() => {
@@ -882,6 +918,8 @@
       gameOver = false;
       openedCount = 0;
       flagCount = 0;
+      bombMuted = false;
+      playSoundtrack();
 
       for (let row = 0; row < ROWS; row++) {
         const rowCells = [];
@@ -1043,6 +1081,7 @@
 
     function loseGame(clickedCell) {
       gameOver = true;
+      muteSoundtrackForBomb();
       playTimerCountdown();
 
       for (let row = 0; row < ROWS; row++) {
@@ -1140,9 +1179,9 @@
       }
 
       if (pointerState.moved) {
-        // Dragging right should pull the front face to the right (screen +X),
-        // which is a negative Y rotation for a camera looking along +Z.
-        board.rotation.y -= deltaX * 0.012;
+        // Inverted drag: dragging right increases Y rotation, moving the front face left (screen -X)
+        // for a camera looking along +Z.
+        board.rotation.y += deltaX * 0.012;
         canvas.style.cursor = "grabbing";
       }
 
