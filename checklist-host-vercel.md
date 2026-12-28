@@ -3,7 +3,7 @@
 Current setup: static site (`index.html`, `babylon.js`, `babylonjs.loaders.min.js`). All game assets load from `https://cdn.jsdelivr.net/gh/warathepj/Detonator-assets@main/...`, so an internet connection is required at runtime. No git submodule, no build step.
 
 ## 1. Prepare the repo
-- [ ] Commit changes: `git add index.html && git commit -m "Load assets from Detonator-assets via CDN"`
+- [x] Commit changes: `git add index.html && git commit -m "Load assets from Detonator-assets via CDN"`
 - [ ] Check branch: `git branch` — decide whether to deploy `move-assets` or merge into `main` (Vercel production branch defaults to `main`).
 - [ ] Add GitHub remote (none configured yet):
   `git remote add origin https://github.com/<your-user>/<your-repo>.git`
