@@ -219,14 +219,14 @@
 
   <audio
     id="soundtrack"
-    src="assets/audio/Tick%20Tick%20Defuse.mp3"
+    src="https://cdn.jsdelivr.net/gh/warathepj/Detonator-assets@main/audio/Tick%20Tick%20Defuse.mp3"
     loop
     preload="auto"
   ></audio>
 
   <audio
     id="countdownBeeps"
-    src="assets/audio/countdown_beeps_1000hz.wav"
+    src="https://cdn.jsdelivr.net/gh/warathepj/Detonator-assets@main/audio/countdown_beeps_1000hz.wav"
     preload="auto"
   ></audio>
 
@@ -242,7 +242,7 @@
       document.write('<script src="https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js"><\/script>');
     }
   </script>
-  <script src="assets/model/tactical_timer_charge.base64.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/warathepj/Detonator-assets@main/model/tactical_timer_charge.base64.js"></script>
 
   <script>
     const canvas = document.getElementById("gameCanvas");
@@ -1591,7 +1591,7 @@
     buildCoreLEDs();
 
     // --- Tactical timer charge GLB prop (right side, isometric presentation) ---
-    const TIMER_ROOT_URL = "assets/model/";
+    const TIMER_ROOT_URL = "https://cdn.jsdelivr.net/gh/warathepj/Detonator-assets@main/model/";
     const TIMER_FILE = "tactical_timer_charge.glb";
     const TIMER_SCALE = 18; // model is authored in meters (0.18 m tall)
     const TIMER_PITCH = 0.40; // isometric elevation matching preview_quad ISO view
